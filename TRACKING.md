@@ -107,3 +107,48 @@ data, that is the number to work on, not the tag.
 A conversion can take a few hours to appear in the Ads interface. Tag
 Assistant and the browser's network panel are the live check; the account is
 not.
+
+---
+
+# Where the leads are kept
+
+The contact form used to send two emails and keep nothing. A Resend outage, a
+refused message or a misconfigured sending domain meant the enquiry ceased to
+exist — and the visitor was shown an error and asked to try again.
+
+Now every submission is written to storage **before** either email is
+attempted (`lib/lead-store.ts`), so a mail failure costs a notification rather
+than a lead.
+
+## Reading them
+
+```
+vercel env pull            # once, to get BLOB_READ_WRITE_TOKEN
+node scripts/read-leads.mjs
+node scripts/read-leads.mjs --json
+```
+
+A lead marked `⚠ NIJE POSLAN E-MAIL` was stored but never notified — nobody
+has seen it, so it needs chasing. The server log also carries
+`[contact] lead <id> is stored but NOT notified` for the same case.
+
+## One setup step
+
+Set `BLOB_READ_WRITE_TOKEN` on this Vercel project (Storage → the existing
+blob store → Connect project, or paste the same token the invitations project
+uses). **Until that is set, leads are not durably stored**: they fall back to
+a `[lead] {...}` line in the server log, which Vercel keeps for days rather
+than years. The message body is deliberately left out of that line.
+
+The form's behaviour follows the store:
+
+| store | email | visitor sees | lead |
+|---|---|---|---|
+| ok | ok | success | kept |
+| ok | fails | success | kept, flagged unnotified |
+| unavailable | ok | success | email only |
+| unavailable | fails | error, values preserved | lost — the case the store exists to remove |
+
+Storage paths are `leads/<id>-<16 hex>.json`. The random half matters: the
+blob store is public, so the path is the only thing keeping names and email
+addresses out of reach.

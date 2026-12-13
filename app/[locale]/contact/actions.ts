@@ -13,6 +13,12 @@ import {
   renderInquiryNotificationEmail,
   renderThankYouEmail,
 } from "@/lib/email-templates";
+import {
+  newLeadId,
+  newLeadSecret,
+  storeLead,
+  type StoredLead,
+} from "@/lib/lead-store";
 import { site, siteUrl } from "@/lib/site";
 
 /**
@@ -124,14 +130,44 @@ export async function submitContact(
     return { status: "error", formError: "errorRateLimit", values };
   }
 
+  const locale = await getLocale();
+  const data = parsed.data;
+
+  /**
+   * Written down before a single email is attempted.
+   *
+   * The order is the point. This form used to keep nothing at all: if Resend
+   * was down, refused the message, or the sending domain was misconfigured,
+   * the enquiry ceased to exist and the visitor was asked to try again.
+   * Stored first, a mail failure costs a notification rather than a lead.
+   */
+  const leadId = newLeadId();
+  const leadSecret = newLeadSecret();
+  const lead: StoredLead = {
+    ...values,
+    id: leadId,
+    receivedAt: new Date().toISOString(),
+    locale,
+    emailed: false,
+  };
+  const stored = await storeLead(lead, leadSecret);
+
   const resend = getResend();
   if (!resend) {
     console.error("[contact] RESEND_API_KEY is not set - enquiry not delivered");
+    // Durably stored, so the enquiry is not lost even though nobody has been
+    // notified. Telling the visitor it failed would invite a duplicate.
+    if (stored) {
+      return {
+        status: "success",
+        email: data.email,
+        service: data.service || "",
+        budget: data.budget || "",
+        counted: true,
+      };
+    }
     return { status: "error", formError: "errorGeneric", values };
   }
-
-  const locale = await getLocale();
-  const data = parsed.data;
 
   // Human-readable labels for both emails, resolved once and shared by them -
   // `service`/`budget` are optional, so an empty string is an expected input,
@@ -191,9 +227,17 @@ export async function submitContact(
       html: notification.html,
       text: notification.text,
     });
+    if (stored) await storeLead({ ...lead, emailed: true }, leadSecret);
   } catch (error) {
     console.error("[contact] internal notification failed", error);
-    return { status: "error", formError: "errorGeneric", values };
+    /**
+     * The enquiry is safe in the store, so this is a failed notification
+     * rather than a lost lead - and showing an error would ask the visitor to
+     * send the same thing again. It is logged loudly instead: nobody has been
+     * told, so the store has to be checked.
+     */
+    if (!stored) return { status: "error", formError: "errorGeneric", values };
+    console.error(`[contact] lead ${leadId} is stored but NOT notified - check the store`);
   }
 
   // -------------------------------------------------------------------
