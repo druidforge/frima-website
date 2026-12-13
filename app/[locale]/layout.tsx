@@ -7,6 +7,7 @@ import {
 } from "next-intl/server";
 import { notFound } from "next/navigation";
 
+import { ClickTracking } from "@/components/click-tracking";
 import { CookieConsentLoader } from "@/components/cookie-consent-loader";
 import { Footer } from "@/components/footer";
 import { GoogleAds } from "@/components/google-ads";
@@ -168,6 +169,10 @@ export default async function LocaleLayout({
           <CookieConsentLoader />
           <GoogleAnalytics />
           <GoogleAds />
+          {/* One delegated listener for every tel:, WhatsApp and mailto link
+              on the site - in the layout so it covers pages that have not
+              been written yet. */}
+          <ClickTracking />
           {/* Lives in the layout so the queue survives navigation: it is worked
               through once per visit, not restarted on every page. */}
           <RoutePrefetcher />

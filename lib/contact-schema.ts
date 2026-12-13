@@ -86,6 +86,32 @@ export type ContactState = {
   formError?: "errorGeneric" | "errorRateLimit";
   email?: string;
   /**
+   * The two classifying answers, echoed back on success so the client can
+   * report them to GA4 alongside the conversion.
+   *
+   * They are not personal data - a service id and a budget band - which is
+   * what makes them safe to send to Analytics at all. The visitor's name,
+   * address and message deliberately stay on the server.
+   */
+  service?: string;
+  budget?: string;
+  /**
+   * Set only when an enquiry was really delivered, and the one thing the
+   * client checks before reporting a Google Ads conversion.
+   *
+   * The honeypot branch also answers "success" - on purpose, so a bot cannot
+   * tell a rejection from a delivery - and without this marker those
+   * submissions would each be counted as a paid lead. Bot conversions do not
+   * merely inflate a number: Smart Bidding learns from them and spends the
+   * budget chasing more of the same traffic.
+   *
+   * It is a deliberate trade: a bot that parses this response could in
+   * principle notice the field is missing and infer it was caught. Almost
+   * none read the response at all, and poisoned bidding data is the more
+   * expensive of the two risks.
+   */
+  counted?: boolean;
+  /**
    * React resets an uncontrolled form once its action resolves, so without
    * sending the submitted values back every field empties itself the moment one
    * of them fails validation - the visitor retypes everything to fix a typo in

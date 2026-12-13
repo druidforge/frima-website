@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import Script from "next/script";
 
-import { ADS_ID } from "@/lib/google-ads";
+import { ADS_ID, setMarketingConsent } from "@/lib/tracking";
 import { consentState, updateConsent } from "@/lib/google-consent";
 
 /**
@@ -38,9 +38,12 @@ export function GoogleAds() {
     if (!ADS_ID) return;
 
     const onConsentEvent = (event: Event) => {
-      const state = consentState(
-        Boolean((event as CustomEvent<boolean>).detail),
-      );
+      const granted = Boolean((event as CustomEvent<boolean>).detail);
+      const state = consentState(granted);
+
+      // Enhanced conversions are gated on this; the conversion event itself
+      // is not. See lib/tracking.ts.
+      setMarketingConsent(granted);
 
       updateConsent({
         ad_storage: state,

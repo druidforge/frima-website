@@ -1,7 +1,7 @@
 import Script from "next/script";
 
-import { ADS_ID } from "@/lib/google-ads";
 import { GA_ID } from "@/lib/google-analytics";
+import { ADS_ID } from "@/lib/tracking";
 
 /**
  * Consent Mode v2 defaults, loaded before anything else on the page.

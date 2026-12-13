@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState, useEffect, useId, useRef } from "react";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { AnimatePresence, motion } from "motion/react";
 import { AlertCircle, ArrowUpRight, Check } from "lucide-react";
 
@@ -9,7 +9,13 @@ import { submitContact } from "@/app/[locale]/contact/actions";
 import { FormSelect, type SelectOption } from "@/components/form-select";
 import { Link } from "@/i18n/navigation";
 import { budgetKeys, type ContactState } from "@/lib/contact-schema";
-import { trackContactConversion } from "@/lib/google-ads";
+import {
+  CONVERSIONS,
+  newTransactionId,
+  setUserData,
+  trackConversion,
+  trackEvent,
+} from "@/lib/tracking";
 import { services } from "@/lib/services";
 import { site } from "@/lib/site";
 import { cn } from "@/lib/utils";
@@ -18,6 +24,7 @@ const initial: ContactState = { status: "idle" };
 const EASE = [0.22, 1, 0.36, 1] as const;
 
 export function ContactForm() {
+  const locale = useLocale();
   const t = useTranslations("contact");
   const ti = useTranslations("services.items");
   const [state, action, pending] = useActionState(submitContact, initial);
@@ -32,15 +39,42 @@ export function ContactForm() {
     if (state.status !== "idle") alertRef.current?.focus();
   }, [state]);
 
-  // Counts the submission as a Google Ads conversion, once. The ref guards
-  // against the double effect invocation React does in development, which
-  // would otherwise report two conversions for one form. It no-ops entirely
-  // unless the visitor accepted the "ads" cookie category.
+  /**
+   * Counts the submission as a lead, once, after the server action has come
+   * back successful - never on the button press, and never on a validation
+   * error, both of which would report a conversion for a lead that does not
+   * exist.
+   *
+   * `counted` is what separates a delivered enquiry from the honeypot branch,
+   * which also answers "success" so a bot learns nothing. The ref guards
+   * against React's double effect invocation in development, and against a
+   * re-render reporting the same submission twice.
+   *
+   * `transaction_id` is the other half of that guard, on Google's side: it
+   * discards a repeat of an id it has already seen, so a reload of the
+   * success state cannot inflate the count.
+   */
   useEffect(() => {
-    if (state.status !== "success" || convertedRef.current) return;
+    if (state.status !== "success" || !state.counted || convertedRef.current) return;
     convertedRef.current = true;
-    trackContactConversion();
-  }, [state]);
+
+    // Enhanced conversions, immediately before the event so the identifiers
+    // are attached to it. No-ops unless the visitor granted the "ads"
+    // category - see lib/tracking.ts. The form has no telephone field, so
+    // email is all there is to match on.
+    setUserData({ email: state.email });
+
+    trackConversion(CONVERSIONS.lead, { transactionId: newTransactionId() });
+
+    // GA4 gets the shape of the enquiry and nothing that identifies anyone:
+    // a service id, a budget band and the language it was sent in.
+    trackEvent("generate_lead", {
+      form: "kontakt",
+      service: state.service || "unspecified",
+      budget: state.budget || "unspecified",
+      lang: locale,
+    });
+  }, [state, locale]);
 
   if (state.status === "success") {
     return (

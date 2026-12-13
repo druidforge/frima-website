@@ -237,5 +237,11 @@ export async function submitContact(
     console.error("[contact] client confirmation failed", error);
   }
 
-  return { status: "success", email: data.email };
+  return {
+    status: "success",
+    email: data.email,
+    service: data.service || "",
+    budget: data.budget || "",
+    counted: true,
+  };
 }
