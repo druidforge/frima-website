@@ -149,6 +149,58 @@ The form's behaviour follows the store:
 | unavailable | ok | success | email only |
 | unavailable | fails | error, values preserved | lost — the case the store exists to remove |
 
-Storage paths are `leads/<id>-<16 hex>.json`. The random half matters: the
-blob store is public, so the path is the only thing keeping names and email
-addresses out of reach.
+## Reading them in the browser
+
+`/admin` lists them newest first, behind one password (`ADMIN_PASSWORD`). It
+is `noindex, nofollow, nocache`, excluded from the locale proxy, and not
+linked from anywhere on the site. Sessions last 12 hours; changing the
+password signs every one of them out. Sign-in is rate limited to 8 attempts
+per 10 minutes per IP.
+
+## Encryption at rest
+
+Storage paths are `leads/<id>-<16 hex>.json`, but the random half is no longer
+all that protects them. The blob store is **public** — it has to be, because
+published invitations serve photographs from its CDN, and Vercel's private
+access is a property of the store, not of a file — so a URL that ever leaks,
+through a log, a browser history or a forwarded link, would otherwise hand
+over the whole record.
+
+Each record is now sealed with AES-256-GCM before upload
+(`lib/record-crypto.ts`) under `RECORD_ENCRYPTION_KEY`. Fetching a blob
+directly returns only:
+
+```json
+{"v":1,"alg":"A256GCM","iv":"…","ct":"…"}
+```
+
+`/admin` and `scripts/read-leads.mjs` decrypt with the key; nothing else can.
+
+**Generate the key once and keep a copy somewhere other than Vercel**, which
+cannot show it to you again:
+
+```
+node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+```
+
+Lose it and every stored lead is lost with it. Rotating it makes older records
+unreadable, so decrypt and re-encrypt them first if you ever need to.
+
+If the key is missing the record is stored as plain JSON instead, with a loud
+warning in the log. That is deliberate: an unreadable lead is recoverable, a
+lost one is not.
+
+## Migrating existing records
+
+`openRecord()` reads both shapes, plaintext and sealed, which is what makes a
+staged rollout safe. **The order matters:**
+
+1. Deploy the code (this is already done).
+2. Set `RECORD_ENCRYPTION_KEY` and `ADMIN_PASSWORD` in Vercel.
+3. Redeploy, so the running site holds the key.
+4. Only then: `node scripts/encrypt-leads.mjs --dry-run`, and if it looks
+   right, `node scripts/encrypt-leads.mjs`.
+
+Encrypting before step 3 would leave the live site unable to read its own
+records. The script rewrites each blob in place at the same path and skips
+anything already sealed, so running it twice is harmless.

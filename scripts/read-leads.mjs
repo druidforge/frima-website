@@ -16,16 +16,43 @@
  */
 
 import { readFile } from "node:fs/promises";
+import { createDecipheriv } from "node:crypto";
 import { list } from "@vercel/blob";
 
 const PREFIX = "leads/";
 
-async function token() {
-  if (process.env.BLOB_READ_WRITE_TOKEN) return process.env.BLOB_READ_WRITE_TOKEN;
+/**
+ * Opens a stored record, encrypted or not.
+ *
+ * Plain JSON is still accepted so this keeps working on anything written
+ * before encryption, and on a deployment where no key is set yet.
+ */
+function open(text, key) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!parsed || parsed.v !== 1 || parsed.alg !== "A256GCM") return parsed;
+  if (!key) return { id: "?", name: "[šifrirano - nedostaje RECORD_ENCRYPTION_KEY]", receivedAt: "" };
+  try {
+    const d = createDecipheriv("aes-256-gcm", key, Buffer.from(parsed.iv, "base64"));
+    d.setAuthTag(Buffer.from(parsed.tag, "base64"));
+    return JSON.parse(
+      Buffer.concat([d.update(Buffer.from(parsed.ct, "base64")), d.final()]).toString("utf8"),
+    );
+  } catch {
+    return { id: "?", name: "[ne može se dešifrirati - provjerite ključ]", receivedAt: "" };
+  }
+}
+
+async function fromEnv(name) {
+  if (process.env[name]) return process.env[name];
   for (const file of [".env.local", ".env"]) {
     try {
       const text = await readFile(new URL(`../${file}`, import.meta.url), "utf8");
-      const match = text.match(/^BLOB_READ_WRITE_TOKEN=["']?([^"'\n]+)/m);
+      const match = text.match(new RegExp(`^${name}=["']?([^"'\\n]+)`, "m"));
       if (match) return match[1];
     } catch {
       /* next candidate */
@@ -34,7 +61,9 @@ async function token() {
   return null;
 }
 
-const rwToken = await token();
+const rwToken = await fromEnv("BLOB_READ_WRITE_TOKEN");
+const keyRaw = await fromEnv("RECORD_ENCRYPTION_KEY");
+const key = keyRaw ? Buffer.from(keyRaw, "base64") : null;
 if (!rwToken) {
   console.error(
     "No BLOB_READ_WRITE_TOKEN found.\n" +
@@ -59,7 +88,7 @@ const leads = (
     blobs.map(async (blob) => {
       try {
         const response = await fetch(blob.url, { cache: "no-store" });
-        return response.ok ? await response.json() : null;
+        return response.ok ? open(await response.text(), key) : null;
       } catch {
         return null;
       }

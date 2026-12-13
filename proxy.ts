@@ -15,5 +15,9 @@ export const config = {
   // `apple-icon` and `manifest` are named explicitly: they are generated
   // metadata routes with no extension, so the extension rule alone would let
   // them through and they would get locale-redirected into a 307.
-  matcher: ["/((?!api|_next|_vercel|apple-icon|manifest|.*\\..*).*)"],
+  //
+  // `admin` is excluded because it is not a page of the site: it has no
+  // translation, its own root layout, and a password in front of it. Left in,
+  // next-intl would redirect /admin to /hr/admin, which does not exist.
+  matcher: ["/((?!api|_next|_vercel|admin|apple-icon|manifest|.*\\..*).*)"],
 };

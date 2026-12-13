@@ -1,8 +1,9 @@
 import "server-only";
 
-import { list, put } from "@vercel/blob";
+import { del, list, put } from "@vercel/blob";
 
 import type { ContactValues } from "@/lib/contact-schema";
+import { openRecord, sealRecord } from "@/lib/record-crypto";
 
 /**
  * Where contact-form enquiries are kept.
@@ -73,7 +74,9 @@ export async function storeLead(record: StoredLead, secret: string): Promise<boo
   }
 
   try {
-    await put(`${LEAD_PREFIX}${record.id}-${secret}.json`, JSON.stringify(record, null, 2), {
+    // Encrypted when a key is configured; see lib/record-crypto.ts. The store
+    // is public, so the record must not be readable from its URL alone.
+    await put(`${LEAD_PREFIX}${record.id}-${secret}.json`, sealRecord(record), {
       access: "public",
       contentType: "application/json",
       addRandomSuffix: false,
@@ -126,7 +129,7 @@ export async function listLeads(): Promise<StoredLead[]> {
         page.blobs.map(async (blob) => {
           try {
             const response = await fetch(blob.url, { cache: "no-store" });
-            return response.ok ? ((await response.json()) as StoredLead) : null;
+            return response.ok ? openRecord<StoredLead>(await response.text()) : null;
           } catch {
             return null;
           }
@@ -140,5 +143,34 @@ export async function listLeads(): Promise<StoredLead[]> {
     return found.sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
   } catch {
     return [];
+  }
+}
+
+/**
+ * Removes one lead, once it has been dealt with.
+ *
+ * Matched by its short reference: the random half of the filename is not
+ * something the admin page needs to carry around, and listing already gives
+ * us every pathname.
+ */
+export async function deleteLead(id: string): Promise<boolean> {
+  if (!/^L[A-Z0-9]{5,12}$/.test(id) || !leadStoreConfigured()) return false;
+
+  try {
+    const exact = new RegExp(`^${LEAD_PREFIX}${id}-[a-f0-9]+\\.json$`);
+    let cursor: string | undefined;
+
+    for (;;) {
+      const page = await list({ prefix: `${LEAD_PREFIX}${id}`, cursor, limit: 1000 });
+      const urls = page.blobs.filter((b) => exact.test(b.pathname)).map((b) => b.url);
+      if (urls.length) {
+        await del(urls);
+        return true;
+      }
+      if (!page.hasMore || !page.cursor) return false;
+      cursor = page.cursor;
+    }
+  } catch {
+    return false;
   }
 }
