@@ -1,6 +1,6 @@
 import "server-only";
 
-import { del, list, put } from "@vercel/blob";
+import { del, get, list, put } from "@vercel/blob";
 
 import type { ContactValues } from "@/lib/contact-schema";
 import { openRecord, sealRecord } from "@/lib/record-crypto";
@@ -16,12 +16,24 @@ import { openRecord, sealRecord } from "@/lib/record-crypto";
  * Written *before* either email is attempted, so the enquiry survives a mail
  * failure rather than depending on one.
  *
- * Vercel Blob when `BLOB_READ_WRITE_TOKEN` is set, which is one store shared
- * with the invitations project. Without it this degrades to a structured line
- * in the server log rather than failing: a log is a poor archive - Vercel
- * keeps it for days, not years - but it is the difference between a
- * recoverable lead and a lost one, and it means the site works unchanged
- * before the store is connected.
+ * Vercel Blob, in a *private* store of this project's own (`frima-leads`) -
+ * not the public one the invitations project serves its photographs from.
+ * That difference is why reads go through `get` rather than fetching a blob's
+ * URL: a private blob's URL answers an unauthenticated request with a 401,
+ * and the old code read `response.ok` and quietly returned nothing, so every
+ * lead would have been stored and then listed as absent.
+ *
+ * Authentication comes from whichever of Vercel's two models is present.
+ * Connecting a private store no longer issues a long-lived
+ * `BLOB_READ_WRITE_TOKEN`: it sets `BLOB_STORE_ID` and mints a short-lived
+ * `VERCEL_OIDC_TOKEN` per request instead, and the SDK falls back to that
+ * pair on its own. Checking only for the token is what left enquiries
+ * sitting in the server log while /admin reported the store unconfigured.
+ *
+ * With neither present this degrades to a structured line in the log rather
+ * than failing: a log is a poor archive - Vercel keeps it for days, not
+ * years - but it is the difference between a recoverable lead and a lost
+ * one, and it means the site works unchanged before a store is connected.
  */
 
 const LEAD_PREFIX = "leads/";
@@ -42,7 +54,10 @@ export type StoredLead = ContactValues & {
 };
 
 export function leadStoreConfigured(): boolean {
-  return Boolean(process.env.BLOB_READ_WRITE_TOKEN);
+  // Either model will do: a read-write token, or the store id that comes with
+  // OIDC. `VERCEL_OIDC_TOKEN` is deliberately not checked - it is minted per
+  // request and is not guaranteed to be in the environment at module scope.
+  return Boolean(process.env.BLOB_READ_WRITE_TOKEN || process.env.BLOB_STORE_ID);
 }
 
 /** A short reference, quotable in a reply. */
@@ -55,10 +70,11 @@ export const newLeadId = () =>
 /**
  * 16 hex characters, so the filename cannot be guessed from the reference.
  *
- * The blob store is public - that is what makes it cheap to serve from - so
- * an enquiry's path is the only thing keeping names and email addresses out
- * of reach. It is part of the record rather than a suffix the store invents,
- * so re-writing the same lead replaces it instead of leaving two copies.
+ * Less load-bearing than it once was: the store this writes to is private, so
+ * a path is no longer the only thing between an enquiry and anyone who sees
+ * its URL. Kept because defence in depth costs nothing here, and because it
+ * is part of the record rather than a suffix the store invents - re-writing
+ * the same lead replaces it instead of leaving two copies.
  */
 export const newLeadSecret = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) =>
@@ -83,8 +99,11 @@ export async function storeLead(record: StoredLead, secret: string): Promise<boo
   try {
     // Encrypted when a key is configured; see lib/record-crypto.ts. The store
     // is public, so the record must not be readable from its URL alone.
+    // `private` must match the store. A private store rejects nothing here,
+    // but a blob written as public would be readable by URL alone, which is
+    // the exposure this store exists to remove.
     await put(`${LEAD_PREFIX}${record.id}-${secret}.json`, sealRecord(record), {
-      access: "public",
+      access: "private",
       contentType: "application/json",
       addRandomSuffix: false,
       allowOverwrite: true,
@@ -135,8 +154,26 @@ export async function listLeads(): Promise<StoredLead[]> {
       const records = await Promise.all(
         page.blobs.map(async (blob) => {
           try {
-            const response = await fetch(blob.url, { cache: "no-store" });
-            return response.ok ? openRecord<StoredLead>(await response.text()) : null;
+            /**
+             * By pathname through `get`, not by URL through `fetch`.
+             *
+             * A private blob's URL is not a public address: fetching it
+             * unauthenticated answers 401, and the previous code treated any
+             * non-ok response as "no record" and dropped it. That failed
+             * silently in the worst possible way - /admin would have shown
+             * "no enquiries yet" with a full store behind it.
+             *
+             * `useCache: false` because this list is the record of who has
+             * written in: a lead answered and deleted a minute ago must not
+             * come back from a CDN edge, and a brand new one must not be
+             * missing from it.
+             */
+            const result = await get(blob.pathname, {
+              access: "private",
+              useCache: false,
+            });
+            if (!result || result.statusCode !== 200) return null;
+            return openRecord<StoredLead>(await new Response(result.stream).text());
           } catch {
             return null;
           }
@@ -169,9 +206,12 @@ export async function deleteLead(id: string): Promise<boolean> {
 
     for (;;) {
       const page = await list({ prefix: `${LEAD_PREFIX}${id}`, cursor, limit: 1000 });
-      const urls = page.blobs.filter((b) => exact.test(b.pathname)).map((b) => b.url);
-      if (urls.length) {
-        await del(urls);
+      // By pathname, for the same reason `listLeads` reads by pathname: a
+      // private blob's URL is not a handle anything can be done with on its
+      // own, and `del` takes either.
+      const paths = page.blobs.filter((b) => exact.test(b.pathname)).map((b) => b.pathname);
+      if (paths.length) {
+        await del(paths);
         return true;
       }
       if (!page.hasMore || !page.cursor) return false;

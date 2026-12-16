@@ -58,8 +58,11 @@ export default async function AdminPage() {
       {!leadStoreConfigured() ? (
         <Notice>
           <strong className="font-medium">Upiti se ne spremaju trajno.</strong> Spojite
-          Blob store na ovaj projekt (<Code>BLOB_READ_WRITE_TOKEN</Code>). Do tada
-          postoje samo u zapisniku poslužitelja, koji Vercel čuva nekoliko dana.
+          Blob store na ovaj projekt. Privatni store postavlja{" "}
+          <Code>BLOB_STORE_ID</Code>, a stariji <Code>BLOB_READ_WRITE_TOKEN</Code> -
+          dovoljan je bilo koji od njih. Nakon spajanja potreban je novi deploy. Do
+          tada upiti postoje samo u zapisniku poslužitelja, koji Vercel čuva
+          nekoliko dana.
         </Notice>
       ) : !encryptionConfigured() ? (
         <Notice>
