@@ -67,8 +67,8 @@ export default async function AdminPage() {
       ) : !encryptionConfigured() ? (
         <Notice>
           <strong className="font-medium">Upiti se spremaju nešifrirano.</strong>{" "}
-          Postavite <Code>RECORD_ENCRYPTION_KEY</Code>, pa pokrenite{" "}
-          <Code>node scripts/encrypt-leads.mjs</Code> da se šifriraju i postojeći.
+          Postavite <Code>RECORD_ENCRYPTION_KEY</Code> pa napravite novi deploy.
+          Upiti spremljeni do tada ostaju nešifrirani, ali se i dalje čitaju.
         </Notice>
       ) : null}
 

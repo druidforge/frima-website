@@ -122,23 +122,25 @@ than a lead.
 
 ## Reading them
 
-```
-vercel env pull            # once, to get BLOB_READ_WRITE_TOKEN
-node scripts/read-leads.mjs
-node scripts/read-leads.mjs --json
-```
+`/admin` is the only reader — see below. The store is private, so a record can
+be fetched only by the running site, using credentials Vercel injects into it;
+there is no local command that reaches them any more.
 
-A lead marked `⚠ NIJE POSLAN E-MAIL` was stored but never notified — nobody
+A lead badged **E-mail nije poslan** was stored but never notified — nobody
 has seen it, so it needs chasing. The server log also carries
 `[contact] lead <id> is stored but NOT notified` for the same case.
 
 ## One setup step
 
-Set `BLOB_READ_WRITE_TOKEN` on this Vercel project (Storage → the existing
-blob store → Connect project, or paste the same token the invitations project
-uses). **Until that is set, leads are not durably stored**: they fall back to
-a `[lead] {...}` line in the server log, which Vercel keeps for days rather
-than years. The message body is deliberately left out of that line.
+Connect a Blob store to this Vercel project (Storage → Connect project). A
+private store sets `BLOB_STORE_ID`, and the site authenticates to it with the
+OIDC token Vercel gives the deployment — there is no long-lived token to paste
+or to leak. An older store sets `BLOB_READ_WRITE_TOKEN` instead; either one is
+enough. Connecting it does not reach the running site until the next deploy.
+
+**Until that is done, leads are not durably stored**: they fall back to a
+`[lead] {...}` line in the server log, which Vercel keeps for days rather than
+years. The message body is deliberately left out of that line.
 
 The form's behaviour follows the store:
 
@@ -151,20 +153,26 @@ The form's behaviour follows the store:
 
 ## Reading them in the browser
 
-`/admin` lists them newest first, behind one password (`ADMIN_PASSWORD`). It
-is `noindex, nofollow, nocache`, excluded from the locale proxy, and not
-linked from anywhere on the site. Sessions last 12 hours; changing the
-password signs every one of them out. Sign-in is rate limited to 8 attempts
-per 10 minutes per IP.
+`/admin` lists them newest first, behind `ADMIN_USERNAME` and
+`ADMIN_PASSWORD`. The username is optional and enforced only once set, so an
+environment that has not been given one is not locked out of its own leads;
+where it is set, both have to be right and the form never says which was
+wrong. The page is `noindex, nofollow, nocache`, excluded from the locale
+proxy, and not linked from anywhere on the site. Sessions last 12 hours;
+changing either credential signs every one of them out. Sign-in is rate
+limited to 8 attempts per 10 minutes per IP.
 
 ## Encryption at rest
 
-Storage paths are `leads/<id>-<16 hex>.json`, but the random half is no longer
-all that protects them. The blob store is **public** — it has to be, because
-published invitations serve photographs from its CDN, and Vercel's private
-access is a property of the store, not of a file — so a URL that ever leaks,
-through a log, a browser history or a forwarded link, would otherwise hand
-over the whole record.
+Storage paths are `leads/<id>-<16 hex>.json`, and the store is **private**: a
+blob is reachable only by the deployment holding the store's credentials, not
+by anyone who learns its URL.
+
+The records are still sealed on top of that, because the two protect against
+different things. Private access is a property of the store, and a store that
+is private today was public yesterday; encryption at rest means a store
+reconnected wrongly, a token that escapes, or a record copied somewhere else
+is not the same event as a leaked inbox.
 
 Each record is now sealed with AES-256-GCM before upload
 (`lib/record-crypto.ts`) under `RECORD_ENCRYPTION_KEY`. Fetching a blob
@@ -174,7 +182,7 @@ directly returns only:
 {"v":1,"alg":"A256GCM","iv":"…","ct":"…"}
 ```
 
-`/admin` and `scripts/read-leads.mjs` decrypt with the key; nothing else can.
+`/admin` decrypts with the key; nothing else can.
 
 **Generate the key once and keep a copy somewhere other than Vercel**, which
 cannot show it to you again:
@@ -190,17 +198,15 @@ If the key is missing the record is stored as plain JSON instead, with a loud
 warning in the log. That is deliberate: an unreadable lead is recoverable, a
 lost one is not.
 
-## Migrating existing records
+## Records written before the key
 
-`openRecord()` reads both shapes, plaintext and sealed, which is what makes a
-staged rollout safe. **The order matters:**
+`openRecord()` reads both shapes, plaintext and sealed. That is what makes
+turning encryption on safe: anything written before `RECORD_ENCRYPTION_KEY`
+existed keeps opening, and everything written after the key reaches a
+deployment is sealed.
 
-1. Deploy the code (this is already done).
-2. Set `RECORD_ENCRYPTION_KEY` and `ADMIN_PASSWORD` in Vercel.
-3. Redeploy, so the running site holds the key.
-4. Only then: `node scripts/encrypt-leads.mjs --dry-run`, and if it looks
-   right, `node scripts/encrypt-leads.mjs`.
-
-Encrypting before step 3 would leave the live site unable to read its own
-records. The script rewrites each blob in place at the same path and skips
-anything already sealed, so running it twice is harmless.
+There is no converter for the older ones. The script that did this walked blob
+URLs with a standalone token, which a private store does not hand out, so the
+few plaintext records that predate the key stay plaintext — readable, just not
+sealed. If that ever needs fixing, the place to do it is a route inside the
+app, which already runs where the store's credentials are.

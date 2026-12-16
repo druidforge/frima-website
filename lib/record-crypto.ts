@@ -107,9 +107,10 @@ function isEnvelope(value: unknown): value is Envelope {
  * Reads a stored record back.
  *
  * Accepts both shapes on purpose. Records written before this existed are
- * plain JSON, and they have to keep opening until the migration has run -
- * otherwise turning encryption on would hide every enquiry already taken.
- * `scripts/encrypt-leads.mjs` converts them.
+ * plain JSON, and they have to keep opening - otherwise turning encryption on
+ * would hide every enquiry already taken. There is no converter for them: the
+ * store is private, reachable only from the running site, so they stay as
+ * they were written and are read in place.
  *
  * Returns null rather than throwing on a record that will not open, so one
  * unreadable file cannot empty the whole inbox.
