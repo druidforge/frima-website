@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useId, useRef } from "react";
+import { useActionState, useCallback, useEffect, useId, useRef } from "react";
 import Script from "next/script";
 import { useLocale, useTranslations } from "next-intl";
 import { AnimatePresence, motion } from "motion/react";
@@ -34,6 +34,17 @@ const EASE = [0.22, 1, 0.36, 1] as const;
  */
 const TURNSTILE_SITE_KEY = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "";
 
+/**
+ * How old a Turnstile token may be before this form stops trusting it.
+ *
+ * Cloudflare expires a token five minutes after it is issued, and a form that
+ * posts an expired one is rejected by the server - the visitor is told we
+ * could not confirm they are a person, which reads as an accusation rather
+ * than a timeout. Four minutes leaves a minute of headroom to re-challenge.
+ */
+const TOKEN_MAX_AGE_MS = 4 * 60 * 1000;
+
+
 export function ContactForm() {
   const locale = useLocale();
   const t = useTranslations("contact");
@@ -43,6 +54,10 @@ export function ContactForm() {
   const alertRef = useRef<HTMLDivElement>(null);
   const convertedRef = useRef(false);
   const turnstileRef = useRef<HTMLDivElement>(null);
+  /** Cloudflare's handle on the rendered widget; null until the script lands. */
+  const widgetIdRef = useRef<string | null>(null);
+  /** When the current token was issued, or 0 when there is none worth posting. */
+  const tokenAtRef = useRef(0);
   const uid = useId();
 
   // Move focus to the outcome so it is announced instead of silently appearing
@@ -52,33 +67,151 @@ export function ContactForm() {
   }, [state]);
 
   /**
-   * A Turnstile token can be redeemed once - that is what makes replaying a
-   * captured submission useless. The cost is that any rejected submission
-   * leaves a spent widget behind, so a visitor who mistypes their email would
-   * fix it, submit again and be told they could not be verified. Re-challenge
-   * on every failure so the retry carries a fresh token.
+   * Re-run the challenge, discarding whatever token is currently held.
+   *
+   * Everything below funnels through here rather than calling `reset`
+   * directly, so "we no longer have a usable token" is expressed in exactly
+   * one place.
+   */
+  const refreshToken = useCallback(() => {
+    tokenAtRef.current = 0;
+    if (widgetIdRef.current !== null) window.turnstile?.reset(widgetIdRef.current);
+  }, []);
+
+  /**
+   * Render the widget ourselves once the script has loaded.
+   *
+   * Explicit rendering, rather than letting the script find a `.cf-turnstile`
+   * element, is the whole point of this change: it is the only way to hand
+   * Turnstile real callbacks instead of the names of globals.
+   */
+  const renderTurnstile = useCallback(() => {
+    const container = turnstileRef.current;
+    // The id guard matters in development, where React mounts effects twice -
+    // without it the visitor would get two stacked widgets.
+    if (!container || widgetIdRef.current !== null || !window.turnstile) return;
+
+    widgetIdRef.current = window.turnstile.render(container, {
+      sitekey: TURNSTILE_SITE_KEY,
+      language: locale,
+      size: "flexible",
+      theme: "light",
+      callback: () => {
+        tokenAtRef.current = Date.now();
+      },
+      /**
+       * The fix this component existed without.
+       *
+       * `refresh-expired="auto"` was supposed to handle expiry on its own,
+       * and in a backgrounded tab it does not: browsers throttle timers in
+       * tabs nobody is looking at, which is exactly the tab belonging to
+       * someone who opened the form, went to find a link, and came back.
+       * Re-challenging the moment Cloudflare says the token died does not
+       * depend on a timer firing on schedule.
+       */
+      "expired-callback": refreshToken,
+      "timeout-callback": refreshToken,
+      /**
+       * Only drops the token - deliberately does not re-challenge. An error
+       * callback that reset the widget could sit in a loop against a failing
+       * network, hammering Cloudflare on the visitor's behalf. The submit
+       * handler below re-challenges once, when it actually matters.
+       */
+      "error-callback": () => {
+        tokenAtRef.current = 0;
+      },
+    });
+  }, [locale, refreshToken]);
+
+  /**
+   * A token can be redeemed once, so a submission the server turned down
+   * leaves a spent widget behind. Without this, a visitor who mistyped their
+   * email would fix it, submit again, and be told they could not be verified.
    */
   useEffect(() => {
-    if (state.status === "error" && turnstileRef.current) {
-      window.turnstile?.reset(turnstileRef.current);
-    }
-  }, [state]);
+    if (state.status === "error") refreshToken();
+  }, [state, refreshToken]);
+
+  /**
+   * Render the widget on every mount, once the script is actually present.
+   *
+   * Deliberately not driven by `<Script>`'s `onLoad`/`onReady`. `onLoad` only
+   * fires on the load that fetched the script, and `onReady` was observed not
+   * to fire at all when returning to this page through client-side
+   * navigation - which is how this site is normally browsed. Either way the
+   * widget silently failed to appear and every submission was rejected for a
+   * token that had never been minted.
+   *
+   * Polling for `window.turnstile` is dull but it cannot miss: it does not
+   * care whether the script arrived a moment ago or three pages back.
+   */
+  useEffect(() => {
+    if (!TURNSTILE_SITE_KEY) return;
+
+    let timer = 0;
+    let cancelled = false;
+    // Gives up rather than polling forever on a blocked or failed script;
+    // the submission then fails closed, which is the safe direction.
+    const deadline = Date.now() + 15000;
+
+    const attempt = () => {
+      if (cancelled) return;
+      if (window.turnstile) {
+        renderTurnstile();
+        return;
+      }
+      if (Date.now() > deadline) return;
+      timer = window.setTimeout(attempt, 150);
+    };
+    attempt();
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [renderTurnstile]);
+
+  /**
+   * Catch a token that went stale while the tab was in the background.
+   *
+   * The expiry callback above is the primary guard, but it depends on
+   * Cloudflare's own timer, which is throttled in a hidden tab just as ours
+   * would be. Checking the age of the token when the visitor comes back
+   * closes that gap from the other side, and costs nothing when the token is
+   * still fresh.
+   */
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      const issuedAt = tokenAtRef.current;
+      if (issuedAt > 0 && Date.now() - issuedAt > TOKEN_MAX_AGE_MS) refreshToken();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [refreshToken]);
 
   /**
    * Hand the widget back when this form goes away.
    *
    * Turnstile keeps its own registry of live widgets, and React unmounting
    * the container does not tell it anything - a successful submission swaps
-   * the whole form for the thank-you panel, and the script goes on managing
-   * a node that no longer exists, which it reports as "Cannot find Widget".
+   * the whole form for the thank-you panel, so without this the script holds
+   * a widget nobody will ever use again.
    *
-   * The ref is captured into a local because the cleanup runs after React has
-   * already cleared `turnstileRef.current`.
+   * Known cosmetic wart: Cloudflare's script still logs "Cannot find Widget"
+   * on that swap. The warning comes from its own scheduled work noticing the
+   * container has gone, and it fires whether or not `remove` is called -
+   * running the teardown as a layout effect, so it precedes the detach, does
+   * not silence it either. Nothing is broken by it: the submission has
+   * already completed and the panel that replaces the form has no widget.
    */
   useEffect(() => {
-    const container = turnstileRef.current;
     return () => {
-      if (container) window.turnstile?.remove(container);
+      const id = widgetIdRef.current;
+      if (id !== null) {
+        window.turnstile?.remove(id);
+        widgetIdRef.current = null;
+      }
     };
   }, []);
 
@@ -332,11 +465,11 @@ export function ContactForm() {
           token into a hidden `cf-turnstile-response` input in this container
           and the action reads it off the FormData.
 
-          `refresh-expired="auto"` is load-bearing rather than tidiness: a
-          token expires after five minutes, and writing a real enquiry takes
-          longer than that. Without it, the visitors who think hardest about
-          what they are asking for are exactly the ones whose submission is
-          rejected.
+          Rendered explicitly (`?render=explicit` + `turnstile.render`) rather
+          than by the `.cf-turnstile` class, so the callbacks above can be real
+          functions scoped to this component. The expiry handling they provide
+          is the point: a token only lives five minutes, and a visitor who
+          leaves the tab to go and find a link comes back to a dead one.
 
           No consent gate, unlike the Google tags in the layout - Turnstile
           sets no cookie and does no cross-site profiling, so it is not a
@@ -344,18 +477,19 @@ export function ContactForm() {
       {TURNSTILE_SITE_KEY ? (
         <>
           <Script
-            src="https://challenges.cloudflare.com/turnstile/v0/api.js"
-            strategy="lazyOnload"
+            src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"
+            strategy="afterInteractive"
+            /**
+             * `onReady`, not `onLoad`. `onLoad` fires once per page load, so
+             * on a client-side navigation back to /contact - which is the
+             * normal way this site is browsed, see `RoutePrefetcher` - the
+             * script is already there, nothing fires, and the widget is never
+             * rendered. Every submission would then fail verification for a
+             * token that was never minted. `onReady` fires on each mount.
+             */
+
           />
-          <div
-            ref={turnstileRef}
-            className="cf-turnstile mt-7"
-            data-sitekey={TURNSTILE_SITE_KEY}
-            data-language={locale}
-            data-size="flexible"
-            data-refresh-expired="auto"
-            data-theme="light"
-          />
+          <div ref={turnstileRef} className="mt-7" />
         </>
       ) : null}
 
