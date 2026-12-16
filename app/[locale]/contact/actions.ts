@@ -20,6 +20,8 @@ import {
   type StoredLead,
 } from "@/lib/lead-store";
 import { site, siteUrl } from "@/lib/site";
+import { scoreSubmission } from "@/lib/spam-filter";
+import { verifyTurnstile } from "@/lib/turnstile";
 
 /**
  * In-memory rate limit.
@@ -30,7 +32,7 @@ import { site, siteUrl } from "@/lib/site";
  * and nothing else in this file changes.
  */
 const WINDOW_MS = 10 * 60 * 1000;
-const MAX_PER_WINDOW = 5;
+const MAX_PER_WINDOW = 3;
 const hits = new Map<string, number[]>();
 
 function rateLimited(key: string) {
@@ -89,6 +91,14 @@ export async function submitContact(
   };
 
   /**
+   * Turnstile posts its token under this fixed name. It is read straight off
+   * the FormData rather than added to `contactSchema`, which stays a
+   * description of what the visitor typed - this is a credential about the
+   * request, not a field of the enquiry.
+   */
+  const turnstileToken = String(formData.get("cf-turnstile-response") ?? "");
+
+  /**
    * Sent back with every failure so the form can restore itself. The honeypot
    * is deliberately not included - it must stay empty on a re-render, or a
    * legitimate retry would look like a bot on the second attempt.
@@ -134,6 +144,29 @@ export async function submitContact(
   const data = parsed.data;
 
   /**
+   * The proof-of-human gate.
+   *
+   * Only a token Cloudflare actively *rejects* stops the submission here. An
+   * unconfigured widget or an unreachable Cloudflare both come back as
+   * `skipped`, and the heuristics below carry the submission on their own -
+   * an outage at a third party must not be the reason this studio stops
+   * receiving work.
+   */
+  const turnstile = await verifyTurnstile(turnstileToken, ip);
+  if (turnstile.outcome === "failed") {
+    return { status: "error", formError: "errorCaptcha", values };
+  }
+
+  /**
+   * The second layer: what the submission actually says.
+   *
+   * See `lib/spam-filter.ts` for why this is scored rather than a set of
+   * rules. A flagged submission is quarantined, not discarded - it is written
+   * down exactly like any other enquiry, just never emailed and never counted.
+   */
+  const verdict = scoreSubmission(values, { tooFast: turnstile.tooFast });
+
+  /**
    * Written down before a single email is attempted.
    *
    * The order is the point. This form used to keep nothing at all: if Resend
@@ -149,8 +182,32 @@ export async function submitContact(
     receivedAt: new Date().toISOString(),
     locale,
     emailed: false,
+    ...(verdict.isSpam ? { spam: { score: verdict.score, reasons: verdict.reasons } } : {}),
   };
   const stored = await storeLead(lead, leadSecret);
+
+  /**
+   * Quarantined. Neither email is sent: not the notification, which is the
+   * inbox this whole change exists to clear, and emphatically not the
+   * thank-you - that address never asked to hear from us, and sending to it
+   * is unsolicited mail from our own domain, charged against our sending
+   * reputation on behalf of whoever is running the campaign.
+   *
+   * The visitor is told it worked, because a bot that can tell a rejection
+   * from a delivery learns which of its submissions to vary - the same
+   * reasoning as the honeypot branch above.
+   *
+   * `counted` is deliberately absent, so no Google Ads conversion is
+   * reported. See the note on `ContactState.counted`: a bot conversion does
+   * not merely inflate a number, it teaches Smart Bidding to buy more of
+   * this traffic.
+   */
+  if (verdict.isSpam) {
+    console.warn(
+      `[contact] ${leadId} quarantined as spam (score ${verdict.score}): ${verdict.reasons.join("; ")}`,
+    );
+    return { status: "success", email: data.email };
+  }
 
   const resend = getResend();
   if (!resend) {

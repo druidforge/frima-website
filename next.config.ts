@@ -83,14 +83,24 @@ const isIndexableDeployment =
 const googleAdsOrigins =
   "https://www.googleadservices.com https://googleads.g.doubleclick.net https://ad.doubleclick.net https://pagead2.googlesyndication.com https://www.google.com https://www.google.hr https://www.google.de";
 
+/**
+ * Cloudflare Turnstile, the proof-of-human gate on the contact form
+ * (`lib/turnstile.ts`). Both directives are required - `script-src` for
+ * `api.js` and `frame-src` for the challenge iframe it injects - and a
+ * missing one is a silent failure: the widget simply never appears, with
+ * nothing on the page to say why, only a violation in the console.
+ * https://developers.cloudflare.com/turnstile/reference/content-security-policy/
+ */
+const turnstileOrigin = "https://challenges.cloudflare.com";
+
 const cspHeader = `
   default-src 'self';
-  script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://www.googleadservices.com https://googleads.g.doubleclick.net${isDev ? " 'unsafe-eval'" : ""};
+  script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://www.googleadservices.com https://googleads.g.doubleclick.net ${turnstileOrigin}${isDev ? " 'unsafe-eval'" : ""};
   style-src 'self' 'unsafe-inline';
   img-src 'self' data: blob: ${googleAdsOrigins};
   font-src 'self';
   connect-src 'self' https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com ${googleAdsOrigins}${isDev ? " ws: wss:" : ""};
-  frame-src 'self' https://td.doubleclick.net https://www.googletagmanager.com;
+  frame-src 'self' https://td.doubleclick.net https://www.googletagmanager.com ${turnstileOrigin};
   object-src 'none';
   base-uri 'self';
   form-action 'self';

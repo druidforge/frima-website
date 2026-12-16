@@ -523,6 +523,7 @@
     "errorTitle": "Upit nije poslan",
     "errorGeneric": "Nešto je pošlo po zlu na našoj strani. Pokušajte ponovno ili pišite izravno na {email}.",
     "errorRateLimit": "Poslali ste previše upita. Pokušajte ponovno za nekoliko minuta.",
+    "errorCaptcha": "Nismo vas uspjeli potvrditi kao osobu. Osvježite stranicu i pokušajte ponovno ili pišite izravno na {email}.",
     "required": "obavezno",
     "validation": {
       "nameShort": "Upišite ime, barem dva znaka.",

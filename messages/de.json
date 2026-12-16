@@ -523,6 +523,7 @@
     "errorTitle": "Anfrage nicht gesendet",
     "errorGeneric": "Auf unserer Seite ist etwas schiefgelaufen. Versuchen Sie es erneut oder schreiben Sie direkt an {email}.",
     "errorRateLimit": "Das sind viele Anfragen. Versuchen Sie es in ein paar Minuten erneut.",
+    "errorCaptcha": "Wir konnten nicht bestätigen, dass Sie eine Person sind. Laden Sie die Seite neu und versuchen Sie es erneut, oder schreiben Sie direkt an {email}.",
     "required": "Pflichtfeld",
     "validation": {
       "nameShort": "Bitte Namen eintragen, mindestens zwei Zeichen.",

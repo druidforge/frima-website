@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState, useEffect, useId, useRef } from "react";
+import Script from "next/script";
 import { useLocale, useTranslations } from "next-intl";
 import { AnimatePresence, motion } from "motion/react";
 import { AlertCircle, ArrowUpRight, Check } from "lucide-react";
@@ -23,6 +24,16 @@ import { cn } from "@/lib/utils";
 const initial: ContactState = { status: "idle" };
 const EASE = [0.22, 1, 0.36, 1] as const;
 
+/**
+ * Cloudflare Turnstile. Read at module scope because `NEXT_PUBLIC_*` is
+ * inlined at build time - this is a constant, not a lookup.
+ *
+ * Empty means no widget is rendered and the server skips verification
+ * (`lib/turnstile.ts`), so the form keeps working in a checkout with no keys
+ * set. The content heuristics still run either way.
+ */
+const TURNSTILE_SITE_KEY = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "";
+
 export function ContactForm() {
   const locale = useLocale();
   const t = useTranslations("contact");
@@ -31,6 +42,7 @@ export function ContactForm() {
   const formRef = useRef<HTMLFormElement>(null);
   const alertRef = useRef<HTMLDivElement>(null);
   const convertedRef = useRef(false);
+  const turnstileRef = useRef<HTMLDivElement>(null);
   const uid = useId();
 
   // Move focus to the outcome so it is announced instead of silently appearing
@@ -38,6 +50,37 @@ export function ContactForm() {
   useEffect(() => {
     if (state.status !== "idle") alertRef.current?.focus();
   }, [state]);
+
+  /**
+   * A Turnstile token can be redeemed once - that is what makes replaying a
+   * captured submission useless. The cost is that any rejected submission
+   * leaves a spent widget behind, so a visitor who mistypes their email would
+   * fix it, submit again and be told they could not be verified. Re-challenge
+   * on every failure so the retry carries a fresh token.
+   */
+  useEffect(() => {
+    if (state.status === "error" && turnstileRef.current) {
+      window.turnstile?.reset(turnstileRef.current);
+    }
+  }, [state]);
+
+  /**
+   * Hand the widget back when this form goes away.
+   *
+   * Turnstile keeps its own registry of live widgets, and React unmounting
+   * the container does not tell it anything - a successful submission swaps
+   * the whole form for the thank-you panel, and the script goes on managing
+   * a node that no longer exists, which it reports as "Cannot find Widget".
+   *
+   * The ref is captured into a local because the cleanup runs after React has
+   * already cleared `turnstileRef.current`.
+   */
+  useEffect(() => {
+    const container = turnstileRef.current;
+    return () => {
+      if (container) window.turnstile?.remove(container);
+    };
+  }, []);
 
   /**
    * Counts the submission as a lead, once, after the server action has come
@@ -284,6 +327,37 @@ export function ContactForm() {
         </label>
         <FieldError id={`${uid}-consent-err`} error={err("consent")} />
       </div>
+
+      {/* Cloudflare Turnstile. Inside the form, because the widget writes its
+          token into a hidden `cf-turnstile-response` input in this container
+          and the action reads it off the FormData.
+
+          `refresh-expired="auto"` is load-bearing rather than tidiness: a
+          token expires after five minutes, and writing a real enquiry takes
+          longer than that. Without it, the visitors who think hardest about
+          what they are asking for are exactly the ones whose submission is
+          rejected.
+
+          No consent gate, unlike the Google tags in the layout - Turnstile
+          sets no cookie and does no cross-site profiling, so it is not a
+          category anyone has to agree to. */}
+      {TURNSTILE_SITE_KEY ? (
+        <>
+          <Script
+            src="https://challenges.cloudflare.com/turnstile/v0/api.js"
+            strategy="lazyOnload"
+          />
+          <div
+            ref={turnstileRef}
+            className="cf-turnstile mt-7"
+            data-sitekey={TURNSTILE_SITE_KEY}
+            data-language={locale}
+            data-size="flexible"
+            data-refresh-expired="auto"
+            data-theme="light"
+          />
+        </>
+      ) : null}
 
       <button
         type="submit"

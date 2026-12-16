@@ -82,8 +82,17 @@ export type ContactState = {
   status: "idle" | "success" | "error";
   /** Field name -> message key. */
   errors?: Record<string, string>;
-  /** Message key for a form-level failure. */
-  formError?: "errorGeneric" | "errorRateLimit";
+  /**
+   * Message key for a form-level failure.
+   *
+   * `errorCaptcha` is deliberately a visible error rather than a silent
+   * quarantine: it fires when Turnstile is configured and the browser sent no
+   * token or Cloudflare rejected it, which is a bot almost every time - but
+   * the remaining cases are a real person whose widget was blocked by an
+   * extension or expired on a slow connection, and they need to be told to
+   * retry rather than thanked for an enquiry nobody will read.
+   */
+  formError?: "errorGeneric" | "errorRateLimit" | "errorCaptcha";
   email?: string;
   /**
    * The two classifying answers, echoed back on success so the client can

@@ -1,6 +1,7 @@
 import { adminConfigured, signedIn } from "@/lib/admin-auth";
 import { leadStoreConfigured, listLeads, type StoredLead } from "@/lib/lead-store";
 import { encryptionConfigured } from "@/lib/record-crypto";
+import { turnstileConfigured } from "@/lib/turnstile";
 
 import { AdminLogin } from "./login-form";
 import { deleteLeadAction, signOutAction } from "./actions";
@@ -29,7 +30,12 @@ export default async function AdminPage() {
     );
   }
 
-  const leads = await listLeads();
+  const stored = await listLeads();
+  // Quarantined submissions are stored exactly like any other enquiry and are
+  // separated only here, so a false positive is one click from being read
+  // rather than something that quietly never happened.
+  const leads = stored.filter((lead) => !lead.spam);
+  const spam = stored.filter((lead) => lead.spam);
 
   return (
     <Shell wide>
@@ -63,6 +69,18 @@ export default async function AdminPage() {
         </Notice>
       ) : null}
 
+      {/* Without this the form falls back to content heuristics alone, which
+          is a real level of protection but a quieter one - and its absence
+          would otherwise be invisible until the spam came back. */}
+      {!turnstileConfigured() ? (
+        <Notice>
+          <strong className="font-medium">Turnstile nije podešen.</strong> Obrazac
+          je zaštićen samo filtrom sadržaja. Postavite{" "}
+          <Code>NEXT_PUBLIC_TURNSTILE_SITE_KEY</Code> i{" "}
+          <Code>TURNSTILE_SECRET_KEY</Code> u postavkama Vercel projekta.
+        </Notice>
+      ) : null}
+
       {leads.length === 0 ? (
         <p className="mt-10 text-ink-soft">Još nema spremljenih upita.</p>
       ) : (
@@ -72,6 +90,22 @@ export default async function AdminPage() {
           ))}
         </ul>
       )}
+
+      {/* Collapsed, because the whole point is not to have to look at it -
+          but present, because the filter is a heuristic and the one enquiry
+          it gets wrong is the one worth having. */}
+      {spam.length > 0 ? (
+        <details className="mt-12">
+          <summary className="cursor-pointer text-sm text-ink-faint transition-colors hover:text-ink">
+            Spam ({spam.length}) &middot; nije poslan e-mailom
+          </summary>
+          <ul className="mt-4 grid gap-3">
+            {spam.map((lead) => (
+              <LeadCard key={lead.id} lead={lead} />
+            ))}
+          </ul>
+        </details>
+      ) : null}
     </Shell>
   );
 }
@@ -108,11 +142,26 @@ function LeadCard({ lead }: { lead: StoredLead }) {
         </p>
       ) : null}
 
+      {/* Why the filter flagged it, so a wrong call is arguable rather than
+          mysterious - and so the weights in lib/spam-filter.ts can be tuned
+          against real traffic instead of guesses. */}
+      {lead.spam ? (
+        <p className="mt-3 font-mono text-xs leading-relaxed text-ink-faint">
+          {lead.spam.reasons.join(" · ")}
+        </p>
+      ) : null}
+
       <div className="mt-4 flex items-center gap-3">
-        {/* The one that needs chasing: it is stored, but nobody was told. */}
-        {!lead.emailed ? (
+        {/* The one that needs chasing: it is stored, but nobody was told.
+            Spam is also unsent, deliberately, so it is not an alarm there. */}
+        {!lead.emailed && !lead.spam ? (
           <span className="rounded-full bg-destructive/12 px-2.5 py-1 text-xs font-medium text-destructive">
             E-mail nije poslan
+          </span>
+        ) : null}
+        {lead.spam ? (
+          <span className="rounded-full bg-ink/8 px-2.5 py-1 text-xs font-medium text-ink-soft">
+            Spam · {lead.spam.score}
           </span>
         ) : null}
         <span className="font-mono text-xs text-ink-faint">{lead.id}</span>

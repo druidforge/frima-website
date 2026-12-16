@@ -32,6 +32,13 @@ export type StoredLead = ContactValues & {
   locale: string;
   /** Whether our own notification left. False means nobody has been told. */
   emailed: boolean;
+  /**
+   * Set only when the spam filter flagged this submission. Present means no
+   * email was sent for it and no conversion was counted - it is kept so a
+   * false positive can still be read and answered from /admin, rather than
+   * having been thrown away on a heuristic.
+   */
+  spam?: { score: number; reasons: string[] };
 };
 
 export function leadStoreConfigured(): boolean {
@@ -112,9 +119,9 @@ function redact(record: StoredLead) {
 /**
  * Every stored lead, newest first.
  *
- * Read server-side only. There is no admin page on this site, so this exists
- * for a one-off script or a future inbox rather than a route - see
- * `scripts/read-leads.mjs`.
+ * Read server-side only. Flagged spam is returned alongside everything else -
+ * `/admin` splits the two, so a false positive is never hidden from the one
+ * page that could rescue it.
  */
 export async function listLeads(): Promise<StoredLead[]> {
   if (!leadStoreConfigured()) return [];
