@@ -6,16 +6,21 @@ import { cookies } from "next/headers";
 /**
  * The gate on /admin.
  *
- * One password, in an environment variable. This site has no user accounts
- * and never will, so a full identity system would be more surface to get
- * wrong than the thing it protects - but the leads behind this page are
- * people's names, addresses and enquiries, so "no gate at all" was not an
- * option either.
+ * A username and a password, both in environment variables. This site has no
+ * user accounts and never will, so a full identity system would be more
+ * surface to get wrong than the thing it protects - but the leads behind this
+ * page are people's names, addresses and enquiries, so "no gate at all" was
+ * not an option either.
+ *
+ * `ADMIN_USERNAME` is optional, and enforced only once it is set. That is
+ * deliberate: deploying this code to an environment that has only
+ * `ADMIN_PASSWORD` must not lock anyone out of their own leads. Where it is
+ * set, both have to be right, and the form never says which one was wrong.
  *
  * The session is a signed cookie rather than a server-side store: there is
  * nowhere to keep one, and a value this short-lived does not need revoking.
- * Changing `ADMIN_PASSWORD` invalidates every existing session, because the
- * signing key is derived from it - which is the behaviour you want from a
+ * Changing either credential invalidates every existing session, because the
+ * signing key is derived from both - which is the behaviour you want from a
  * password change.
  */
 
@@ -41,9 +46,15 @@ function signingKey(): string | null {
   const password = process.env.ADMIN_PASSWORD;
   if (!password) return null;
   // A separate secret would be another variable to set and lose. Deriving it
-  // means the cookie cannot be forged without the password, and rotating the
-  // password rotates the key.
-  return createHash("sha256").update(`df-admin-session:${password}`).digest("hex");
+  // means the cookie cannot be forged without the credentials, and rotating
+  // either one rotates the key.
+  //
+  // The username is hashed to a fixed length first, so that no pair of values
+  // containing the separator can be rearranged into the same key.
+  const who = createHash("sha256").update(process.env.ADMIN_USERNAME ?? "").digest("hex");
+  return createHash("sha256")
+    .update(`df-admin-session:${who}:${password}`)
+    .digest("hex");
 }
 
 function sign(payload: string, key: string): string {
@@ -61,11 +72,29 @@ export function newSessionValue(): string | null {
 export const SESSION_COOKIE = COOKIE;
 export const SESSION_MAX_AGE = SESSION_HOURS * 60 * 60;
 
-/** Whether the password is the configured one. */
-export function passwordMatches(attempt: string): boolean {
-  const password = process.env.ADMIN_PASSWORD;
-  if (!password || !attempt) return false;
-  return sameSecret(attempt, password);
+/** Whether `ADMIN_USERNAME` is set, and so being asked for. */
+export const usernameConfigured = () => Boolean(process.env.ADMIN_USERNAME);
+
+/**
+ * Whether both credentials are the configured ones.
+ *
+ * Both sides are compared before the results are combined, rather than
+ * short-circuiting on the first miss, so the time the call takes says nothing
+ * about which of the two was wrong.
+ */
+export function credentialsMatch(username: string, password: string): boolean {
+  const expectedUsername = process.env.ADMIN_USERNAME;
+  const expectedPassword = process.env.ADMIN_PASSWORD;
+  if (!expectedPassword) return false;
+
+  // Unset means there is nothing to check, not that anything passes: the
+  // password below is still the gate.
+  const usernameOk = expectedUsername
+    ? Boolean(username) && sameSecret(username, expectedUsername)
+    : true;
+  const passwordOk = Boolean(password) && sameSecret(password, expectedPassword);
+
+  return usernameOk && passwordOk;
 }
 
 /** Whether the request carries a valid, unexpired session. */
@@ -84,12 +113,12 @@ export async function signedIn(): Promise<boolean> {
 }
 
 /**
- * How often one address may try the password.
+ * How often one address may try the credentials.
  *
  * In memory, so it counts per server instance - a speed bump rather than a
- * real control, which is all a single strong password needs. The password
- * itself is what keeps people out; this only makes guessing it slow enough
- * to be pointless.
+ * real control, which is all a strong password needs. The credentials
+ * themselves are what keep people out; this only makes guessing them slow
+ * enough to be pointless.
  */
 const attempts = new Map<string, number[]>();
 const MAX_ATTEMPTS = 8;

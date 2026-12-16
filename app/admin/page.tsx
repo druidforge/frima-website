@@ -1,4 +1,4 @@
-import { adminConfigured, signedIn } from "@/lib/admin-auth";
+import { adminConfigured, signedIn, usernameConfigured } from "@/lib/admin-auth";
 import { leadStoreConfigured, listLeads, type StoredLead } from "@/lib/lead-store";
 import { encryptionConfigured } from "@/lib/record-crypto";
 import { turnstileConfigured } from "@/lib/turnstile";
@@ -81,6 +81,16 @@ export default async function AdminPage() {
           je zaštićen samo filtrom sadržaja. Postavite{" "}
           <Code>NEXT_PUBLIC_TURNSTILE_SITE_KEY</Code> i{" "}
           <Code>TURNSTILE_SECRET_KEY</Code> u postavkama Vercel projekta.
+        </Notice>
+      ) : null}
+
+      {/* The username is only a second credential once it exists, and an
+          environment that is missing it looks exactly like one that has it. */}
+      {!usernameConfigured() ? (
+        <Notice>
+          <strong className="font-medium">Prijava traži samo lozinku.</strong>{" "}
+          Postavite <Code>ADMIN_USERNAME</Code> u postavkama Vercel projekta pa
+          napravite novi deploy; do tada se korisničko ime ne provjerava.
         </Notice>
       ) : null}
 

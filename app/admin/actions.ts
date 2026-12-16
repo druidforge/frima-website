@@ -8,9 +8,9 @@ import {
   SESSION_COOKIE,
   SESSION_MAX_AGE,
   adminConfigured,
+  credentialsMatch,
   loginAllowed,
   newSessionValue,
-  passwordMatches,
   signedIn,
 } from "@/lib/admin-auth";
 import { deleteLead } from "@/lib/lead-store";
@@ -18,9 +18,10 @@ import { deleteLead } from "@/lib/lead-store";
 export type SignInState = { error?: "wrong" | "rateLimited" | "unconfigured" };
 
 /**
- * Every failure reads the same, so the form never confirms whether a password
- * was close. The rate limit is keyed on the caller's address rather than the
- * password, so guessing slowly does not reset it.
+ * Every failure reads the same, so the form never confirms which of the two
+ * credentials was wrong - let alone whether either was close. The rate limit
+ * is keyed on the caller's address rather than on what was submitted, so
+ * guessing slowly does not reset it.
  */
 export async function signInAction(
   _prev: SignInState,
@@ -35,7 +36,10 @@ export async function signInAction(
     "unknown";
 
   if (!loginAllowed(ip)) return { error: "rateLimited" };
-  if (!passwordMatches(String(formData.get("password") ?? ""))) return { error: "wrong" };
+
+  const username = String(formData.get("username") ?? "");
+  const password = String(formData.get("password") ?? "");
+  if (!credentialsMatch(username, password)) return { error: "wrong" };
 
   const value = newSessionValue();
   if (!value) return { error: "unconfigured" };
